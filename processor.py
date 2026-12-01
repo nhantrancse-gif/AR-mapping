@@ -219,6 +219,16 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
     result["DueDate"] = result["InvoiceDate"] + pd.to_timedelta(
         result["InvoiceDays"], unit="D"
     )
+        # =====================================================
+    # 6. Overdue Days
+    # =====================================================
+    today = pd.Timestamp.today().normalize()
+
+    result["OverdueDays"] = (
+        today - result["DueDate"]
+    ).dt.days
+
+    result["OverdueDays"] = result["OverdueDays"].fillna(0).astype(int)
 
 
     return result
