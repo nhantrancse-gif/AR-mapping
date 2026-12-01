@@ -261,7 +261,7 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
         "UnitPrice",
         "LineTotal",
         "Contract",
-        "Commodity",
+        "CommodityType",
         "InvoiceDate",
         "DueDate",
         "OverdueDays",
