@@ -444,7 +444,31 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
     result = result[
         [c for c in output_columns if c in result.columns]
     ]
+    result["InvoiceDate"] = pd.to_datetime(
+        result["InvoiceDate"]
+    ).dt.strftime("%d/%m/%Y")
+    
+    result["DueDate"] = pd.to_datetime(
+        result["DueDate"]
+    ).dt.strftime("%d/%m/%Y")
+    number_cols = [
+        "Quantity",
+        "UnitPrice",
+        "LineTotal",
+        "Current",
+        "Delay 1-5 days",
+        "Delay 6-30 days",
+        "Delay 31-60 days",
+        "Delay 61-90 days",
+        "Delay >90 days"
+    ]
 
+    for col in number_cols:
+        if col in result.columns:
+            result[col] = pd.to_numeric(
+                result[col],
+                errors="coerce"
+            )
     # =====================================================
     # 9. Sort by CompanyName
     # =====================================================
