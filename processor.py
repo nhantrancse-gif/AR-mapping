@@ -228,7 +228,7 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
         today - result["DueDate"]
     ).dt.days
 
-
+    result["OverdueDays"] = result["OverdueDays"].fillna(0).astype(int)
     # =====================================================
     # 7. Aging Buckets
     # =====================================================
@@ -274,7 +274,7 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
     ]
 
     result = result[[c for c in output_columns if c in result.columns]]
-    result["OverdueDays"] = result["OverdueDays"].fillna(0).astype(int)
+    
     # Sort theo CompanyName
     if "CompanyName" in result.columns:
         result = result.sort_values(
