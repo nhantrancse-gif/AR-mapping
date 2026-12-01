@@ -228,6 +228,52 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
         today - result["DueDate"]
     ).dt.days
 
+
+    # =====================================================
+    # 7. Aging Buckets
+    # =====================================================
+
+    result["Current"] = result["LineTotal"]
+
+    result["Delay 1-5 days"] = result["LineTotal"].where(
+        result["OverdueDays"].between(1, 5)
+    )
+
+    result["Delay 6-30 days"] = result["LineTotal"].where(
+        result["OverdueDays"].between(6, 30)
+    )
+
+    result["Delay 31-60 days"] = result["LineTotal"].where(
+        result["OverdueDays"].between(31, 60)
+    )
+
+    result["Delay 61-90 days"] = result["LineTotal"].where(
+        result["OverdueDays"].between(61, 90)
+    )
+
+    result["Delay >90 days"] = result["LineTotal"].where(
+        result["OverdueDays"] > 90
+    )
+    output_columns = [
+        "SalesInvoiceNumber",
+        "CompanyName",
+        "Quantity",
+        "UnitPrice",
+        "LineTotal",
+        "Contract",
+        "Commodity",
+        "InvoiceDate",
+        "DueDate",
+        "OverdueDays",
+        "Current",
+        "Delay 1-5 days",
+        "Delay 6-30 days",
+        "Delay 31-60 days",
+        "Delay 61-90 days",
+        "Delay >90 days"
+    ]
+
+    result = result[[c for c in output_columns if c in result.columns]]
     result["OverdueDays"] = result["OverdueDays"].fillna(0).astype(int)
     # Sort theo CompanyName
     if "CompanyName" in result.columns:
@@ -236,6 +282,5 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
             key=lambda x: x.astype(str).str.upper(),
             ascending=True
         ).reset_index(drop=True)
-
-
+        
     return result
