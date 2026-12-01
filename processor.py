@@ -229,6 +229,13 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
     ).dt.days
 
     result["OverdueDays"] = result["OverdueDays"].fillna(0).astype(int)
+    # Sort theo CompanyName
+    if "CompanyName" in result.columns:
+        result = result.sort_values(
+            by="CompanyName",
+            key=lambda x: x.astype(str).str.upper(),
+            ascending=True
+        ).reset_index(drop=True)
 
 
     return result
