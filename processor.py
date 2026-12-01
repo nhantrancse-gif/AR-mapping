@@ -1,0 +1,224 @@
+import re
+import pandas as pd
+
+
+def _read_excel(uploaded_file, **kwargs):
+    """Read an uploaded Streamlit file safely (reset its stream before reading)."""
+    uploaded_file.seek(0)
+    return pd.read_excel(uploaded_file, engine="openpyxl", **kwargs)
+
+
+
+def process_files(ar_file, bkav_file, invoice_file, position_file):
+    """Process four uploaded Excel files and return the AR matching result."""
+
+
+    # =====================================================
+    # 1. AR Aging Detail
+    # Header is on Excel row 7 (skip first 6 rows)
+    # =====================================================
+    ar_df = _read_excel(ar_file, skiprows=6)
+    customer_col = "Customer"
+
+
+    if customer_col not in ar_df.columns:
+        raise ValueError(f'AR Aging file is missing required column: "{customer_col}"')
+
+    marker_mask = ar_df[customer_col].astype(str).str.contains(
+        "No Customer/Project", case=False, na=False
+    )
+    if not marker_mask.any():
+        raise ValueError('AR Aging file does not contain the "No Customer/Project" marker.')
+
+    start_idx = marker_mask[marker_mask].index[0]
+    ar_df = ar_df.loc[start_idx + 1:].copy()
+
+    # Extract company names from company header rows
+    current_company = None
+    company_list = []
+
+    for value in ar_df[customer_col]:
+        text = str(value).strip()
+
+        m1 = re.match(r"^Total\s*-\s*SA\d+\s+(.*)$", text, flags=re.IGNORECASE)
+        m2 = re.match(r"^SA\d+\s+(.*)$", text, flags=re.IGNORECASE)
+
+        if m1:
+            current_company = m1.group(1).strip()
+        elif m2:
+            current_company = m2.group(1).strip()
+
+        company_list.append(current_company)
+
+    ar_df["Company"] = company_list
+    ar_df["Company"] = ar_df["Company"].ffill()
+
+
+
+    # Remove company header rows and subtotal/total rows
+    remove_pattern = r"^(SA\d+\s+.*|Total\s*-\s*SA\d+\s+.*)$"
+    ar_df = ar_df[
+        ~ar_df[customer_col].astype(str).str.match(remove_pattern, case=False, na=False)
+    ]
+    ar_df = ar_df[
+        ~ar_df[customer_col].astype(str).str.startswith("Total", na=False)
+    ]
+
+    ar_df = ar_df.reset_index(drop=True)
+    ar_df = ar_df.dropna(subset=["Company"])
+    ar_df.drop(columns=[customer_col], inplace=True, errors="ignore")
+
+    if "Document Number" not in ar_df.columns:
+        raise ValueError('AR Aging file is missing required column: "Document Number"')
+
+    ar_df = ar_df[
+        ar_df["Document Number"].astype(str).str.startswith("SI", na=False)
+    ].copy()
+
+
+    # =====================================================
+    # 2. BKAV Invoice
+    # =====================================================
+    bkav_df = _read_excel(bkav_file, sheet_name="Hóa đơn")
+
+    required_bkav_cols = ["NgayThangNamHD", "DonViTinh", "SoLuong", "GhiChu"]
+    missing = [c for c in required_bkav_cols if c not in bkav_df.columns]
+    if missing:
+        raise ValueError("BKAV file is missing required column(s): " + ", ".join(missing))
+
+    bkav_df["NgayThangNamHD"] = pd.to_datetime(
+        bkav_df["NgayThangNamHD"], dayfirst=True, errors="coerce"
+    )
+
+    ton_mask = (
+        bkav_df["DonViTinh"].astype(str).str.strip().str.lower() == "tấn"
+    )
+    bkav_df.loc[ton_mask, "SoLuong"] = bkav_df.loc[ton_mask, "SoLuong"] * 1000
+
+
+    expanded_rows = []
+    for _, row in bkav_df.iterrows():
+        text = str(row["GhiChu"]).strip()
+        doc_numbers = []
+
+        # Find all SI invoice numbers (SI + 7 digits)
+        si_matches = re.findall(r"SI\d{7}", text, flags=re.IGNORECASE)
+        doc_numbers.extend([x.upper() for x in si_matches])
+
+        # Bill/IDCT can contain SI invoice or 5-digit ID
+        bill_match = re.search(
+            r"Bill/IDCT:\s*(SI\d{7}|\d{5})", text, flags=re.IGNORECASE
+        )
+        if bill_match:
+            bill_doc = bill_match.group(1).upper()
+            if bill_doc not in doc_numbers:
+                doc_numbers.append(bill_doc)
+
+        # If no SI number was found, try a standalone 5-digit number
+        if not doc_numbers:
+            five_digit_match = re.search(r"\b\d{5}\b", text)
+            if five_digit_match:
+                doc_numbers.append(five_digit_match.group(0))
+
+        if not doc_numbers:
+            new_row = row.copy()
+            new_row["DocumentNumber"] = "NA"
+            expanded_rows.append(new_row)
+        else:
+            for doc in doc_numbers:
+                new_row = row.copy()
+                new_row["DocumentNumber"] = doc
+                expanded_rows.append(new_row)
+
+    bkav_df = pd.DataFrame(expanded_rows)
+    bkav_df = bkav_df[bkav_df["DocumentNumber"].notna()]
+    bkav_df = bkav_df[~bkav_df["DocumentNumber"].isin(["NA", ""])]
+    bkav_df = bkav_df[
+        bkav_df["DocumentNumber"].astype(str).str.upper().str.startswith("SI", na=False)
+    ]
+
+    # Keep AR invoices that appear in BKAV
+    ar_df = ar_df[
+        ar_df["Document Number"].astype(str).isin(
+            bkav_df["DocumentNumber"].astype(str)
+        )
+    ].copy()
+
+
+    # =====================================================
+    # 3. Invoices Live
+    # =====================================================
+    invoice_df = _read_excel(invoice_file, sheet_name="SalesInvoices")
+
+    if "SalesInvoiceNumber" not in invoice_df.columns:
+        raise ValueError('Invoices Live is missing required column: "SalesInvoiceNumber"')
+
+    matched_invoice = invoice_df[
+        invoice_df["SalesInvoiceNumber"].astype(str).str.strip().isin(
+            ar_df["Document Number"].astype(str).str.strip()
+        )
+    ].copy()
+
+    matched_invoice = matched_invoice.drop_duplicates(
+        subset=["SalesInvoiceNumber"], keep="first"
+    )
+
+    # If Contract is blank, attempt to extract SC contract code from ItemDescription
+    def fill_contract(row):
+        contract = row.get("Contract")
+        if pd.isna(contract) or str(contract).strip() in ["", "(blank)"]:
+            desc = str(row.get("ItemDescription", ""))
+            match = re.search(r"to\s+SC:\s*(SC\d+)", desc, re.IGNORECASE)
+            if match:
+                return match.group(1)
+        return contract
+
+
+    if "Contract" not in matched_invoice.columns:
+        raise ValueError('Invoices Live is missing required column: "Contract"')
+    matched_invoice["Contract"] = matched_invoice.apply(fill_contract, axis=1)
+
+
+    # =====================================================
+    # 4. Positions & Contracts Live
+    # =====================================================
+    positions_live = _read_excel(position_file, sheet_name="Contracts")
+
+    if "ContractNumber" not in positions_live.columns:
+        raise ValueError('Positions & Contracts Live is missing required column: "ContractNumber"')
+
+    result = matched_invoice.merge(
+        positions_live,
+        left_on="Contract",
+        right_on="ContractNumber",
+        how="inner"
+    )
+
+
+    # =====================================================
+    # 5. Payment terms -> InvoiceDays -> DueDate
+    # =====================================================
+    if "PaymentTerms" not in result.columns:
+        raise ValueError('Merged result is missing required column: "PaymentTerms"')
+    if "InvoiceDate" not in result.columns:
+        raise ValueError('Merged result is missing required column: "InvoiceDate"')
+
+    def get_invoice_days(term):
+        if pd.isna(term):
+            return 0
+        term = str(term).strip().upper()
+        if " DINVD" in term:
+            match = re.search(r"(\d+)\s*DINVD", term)
+            if match:
+                return int(match.group(1))
+        return 0
+
+
+    result["InvoiceDays"] = result["PaymentTerms"].apply(get_invoice_days)
+    result["InvoiceDate"] = pd.to_datetime(result["InvoiceDate"], errors="coerce")
+    result["DueDate"] = result["InvoiceDate"] + pd.to_timedelta(
+        result["InvoiceDays"], unit="D"
+    )
+
+
+    return result
