@@ -25,7 +25,9 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
         )
 
     marker_mask = ar_df[customer_col].astype(str).str.contains(
-        "No Customer/Project", case=False, na=False
+        "No Customer/Project",
+        case=False,
+        na=False
     )
 
     if not marker_mask.any():
@@ -36,62 +38,159 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
     start_idx = marker_mask[marker_mask].index[0]
     ar_df = ar_df.loc[start_idx + 1:].copy()
 
-    # Extract company names from company header rows
+    # =====================================================
+    # Extract Company Code + Company Name
+    # =====================================================
+
     current_company = None
+    current_company_code = None
+
     company_list = []
+    company_code_list = []
 
     for value in ar_df[customer_col]:
+
         text = str(value).strip()
 
         m1 = re.match(
-            r"^Total\s*-\s*SA\d+\s+(.*)$",
+            r"^Total\s*-\s*(SA\d+)\s+(.*)$",
             text,
             flags=re.IGNORECASE
         )
 
         m2 = re.match(
-            r"^SA\d+\s+(.*)$",
+            r"^(SA\d+)\s+(.*)$",
             text,
             flags=re.IGNORECASE
         )
 
         if m1:
-            current_company = m1.group(1).strip()
-        elif m2:
-            current_company = m2.group(1).strip()
+            current_company_code = m1.group(1).strip()
+            current_company = m1.group(2).strip()
 
+        elif m2:
+            current_company_code = m2.group(1).strip()
+            current_company = m2.group(2).strip()
+
+        company_code_list.append(current_company_code)
         company_list.append(current_company)
 
+    ar_df["Company Code"] = company_code_list
     ar_df["Company"] = company_list
+
+    ar_df["Company Code"] = ar_df["Company Code"].ffill()
     ar_df["Company"] = ar_df["Company"].ffill()
 
-    # Remove company header rows and subtotal/total rows
+    # =====================================================
+    # Remove company header rows and subtotal rows
+    # =====================================================
+
     remove_pattern = r"^(SA\d+\s+.*|Total\s*-\s*SA\d+\s+.*)$"
 
     ar_df = ar_df[
         ~ar_df[customer_col].astype(str).str.match(
-            remove_pattern, case=False, na=False
+            remove_pattern,
+            case=False,
+            na=False
         )
     ]
 
     ar_df = ar_df[
-        ~ar_df[customer_col].astype(str).str.startswith("Total", na=False)
+        ~ar_df[customer_col].astype(str).str.startswith(
+            "Total",
+            na=False
+        )
     ]
 
     ar_df = ar_df.reset_index(drop=True)
-    ar_df = ar_df.dropna(subset=["Company"])
 
-    ar_df.drop(columns=[customer_col], inplace=True, errors="ignore")
+    ar_df = ar_df.dropna(
+        subset=["Company", "Company Code"]
+    )
+
+    ar_df.drop(
+        columns=[customer_col],
+        inplace=True,
+        errors="ignore"
+    )
+    # =====================================================
+    # Payment Sheet
+    # =====================================================
+
+    payment_df = ar_df.copy()
+
+    if "Transaction Type" in payment_df.columns:
+
+        payment_df = payment_df[
+            payment_df["Transaction Type"]
+            .astype(str)
+            .str.strip()
+            .str.upper()
+            .eq("PAYMENT")
+        ].copy()
+
+    else:
+        payment_df = pd.DataFrame()
+
+    if not payment_df.empty:
+
+        payment_df = payment_df.rename(
+            columns={
+                "Company Code": "Company code",
+                "Transaction Type": "Type"
+            }
+        )
+
+        payment_columns = [
+            "Company code",
+            "Company",
+            "Type",
+            "Document Number",
+            "Open Balance"
+        ]
+
+        payment_df = payment_df[
+            [
+                c
+                for c in payment_columns
+                if c in payment_df.columns
+            ]
+        ]
+
+        payment_df["Document Number"] = (
+            payment_df["Document Number"]
+            .astype(str)
+            .str.strip()
+        )
+
+        payment_df = payment_df.sort_values(
+            by=["Company", "Document Number"],
+            ascending=True
+        ).reset_index(drop=True)
+    # =====================================================
+    # Keep only SI invoices
+    # =====================================================
 
     if "Document Number" not in ar_df.columns:
         raise ValueError(
             'AR Aging file is missing required column: "Document Number"'
         )
 
-    # Keep only SI invoices
     ar_df = ar_df[
-        ar_df["Document Number"].astype(str).str.startswith("SI", na=False)
+        ar_df["Document Number"]
+        .astype(str)
+        .str.startswith("SI", na=False)
     ].copy()
+
+    # =====================================================
+    # Move Company Code and Company to first columns
+    # =====================================================
+
+    company_code = ar_df.pop("Company Code")
+    company = ar_df.pop("Company")
+
+    ar_df.insert(0, "Company Code", company_code)
+    ar_df.insert(1, "Company", company)
 
     # =====================================================
     # 2. BKAV Invoice
@@ -266,7 +365,6 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
 
     # =====================================================
     # 3.1 Add BKAV Invoice Number (SoHoaDon)
-    # Match BKAV DocumentNumber with SalesInvoiceNumber
     # =====================================================
     matched_invoice = matched_invoice.merge(
         bkav_invoice_mapping,
@@ -277,6 +375,36 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
 
     matched_invoice.drop(
         columns=["DocumentNumber"],
+        inplace=True,
+        errors="ignore"
+    )
+
+    # =====================================================
+    # 3.1.1 Add Company Code + Company from AR
+    # =====================================================
+    ar_company_mapping = (
+        ar_df[
+            [
+                "Document Number",
+                "Company Code",
+                "Company"
+            ]
+        ]
+        .drop_duplicates(
+            subset=["Document Number"]
+        )
+        .copy()
+    )
+
+    matched_invoice = matched_invoice.merge(
+        ar_company_mapping,
+        left_on="SalesInvoiceNumber",
+        right_on="Document Number",
+        how="left"
+    )
+
+    matched_invoice.drop(
+        columns=["Document Number"],
         inplace=True,
         errors="ignore"
     )
@@ -422,6 +550,7 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
     # 8. Output Columns
     # =====================================================
     output_columns = [
+        "Company Code", #Company code
         "SoHoaDon",             # BKAV Invoice Number
         "SalesInvoiceNumber",   # SI Invoice Number
         "CompanyName",
@@ -479,5 +608,13 @@ def process_files(ar_file, bkav_file, invoice_file, position_file):
             key=lambda x: x.astype(str).str.upper(),
             ascending=True
         ).reset_index(drop=True)
+    # =====================================================
+    # Remove duplicate invoices
+    # =====================================================
+    if "SalesInvoiceNumber" in result.columns:
 
-    return result
+        result = result.drop_duplicates(
+            subset=["SalesInvoiceNumber"],
+            keep="first"
+        ).reset_index(drop=True)
+    return result,payment_df
